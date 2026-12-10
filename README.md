@@ -1,5 +1,5 @@
 # Estudio_Quelccaya_Climatolog-a
-# Dinámica de la Cobertura Nival (SCA) en el Campo de Hielo Quelccaya y su Relación con el ENSO (2000–2024)
+# Influencia del ENSO y el clima local en la cobertura nival del casquete glaciar Quelccaya, Perú (2000-2024)
 
 ## ¿Qué realiza este código?
 
