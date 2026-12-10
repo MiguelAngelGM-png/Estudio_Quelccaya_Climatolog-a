@@ -1,457 +1,333 @@
+# ==============================================================================
+# Dinámica de la cobertura nival (SCA) en el casquete glaciar Quelccaya (QIC)
+# y su relación con el ENSO y el clima local (2000–2024)
+# ==============================================================================
+
 library(dplyr)
+library(tidyr)
 library(lubridate)
 library(ggplot2)
-library(readr)
-library(tidyr)
-library(car)
-library(lmtest)
-library(sandwich)
-library(patchwork)
-library(zoo)
-library(effsize)
-library(ggrepel)
 library(trend)
-library(flextable)
+library(patchwork)
 
-datos_modis <- read.csv("C:/Users/teros/OneDrive/Desktop/5TO CICLO/CLIMATO/RSTUDIO_QCYA/QIC_MOD10A2_8dias_v1 - QIC_MOD10A2_8dias_v1.csv")
+# 1. CARGA Y PREPROCESAMIENTO DE DATOS -----------------------------------------
 
-datos_modis <- datos_modis %>%
+# 1.1 Cobertura de nieve MODIS (MOD10A2, compuestos de 8 días, píxel = 0.25 km²)
+modis_raw <- read.csv("datos/QIC_MOD10A2_8dias_v1.csv") %>%
   mutate(
     fecha = as.Date(date_start),
-    SCA_km2 = n_snow * 0.25,
-    TA_km2 = n_total * 0.25,
-    year = year(fecha),
-    month = month(fecha)
+    Year = year(fecha),
+    Month = month(fecha),
+    SCA_km2 = n_snow * 0.25
   ) %>%
-  filter(n_total > 0)
+  filter(Year >= 2000 & Year <= 2024)
 
-modis_mensual <- datos_modis %>%
-  group_by(year, month) %>%
-  summarise(
-    SCA_mean = mean(SCA_km2, na.rm = TRUE),
-    TA_mean = mean(TA_km2, na.rm = TRUE),
-    n_obs = n(), 
-    .groups = 'drop'
-  ) %>%
-  mutate(fecha_mensual = as.Date(paste(year, month, "15", sep = "-")))
+sca_mensual <- modis_raw %>%
+  group_by(Year, Month) %>%
+  summarise(SCA = mean(SCA_km2, na.rm = TRUE), .groups = "drop")
 
-climatologia <- modis_mensual %>%
-  group_by(month) %>%
-  summarise(SCA_clim = mean(SCA_mean, na.rm = TRUE))
-
-modis_anomalias <- modis_mensual %>%
-  left_join(climatologia, by = "month") %>%
-  mutate(SCA_anomalia = SCA_mean - SCA_clim)
-
-url_oni <- "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
-oni <- read.table(url_oni, header = TRUE)
-
-meses_map <- c("DJF"=1, "JFM"=2, "FMA"=3, "MAM"=4, "AMJ"=5, "MJJ"=6, 
-               "JJA"=7, "JAS"=8, "ASO"=9, "SON"=10, "OND"=11, "NDJ"=12)
-oni$month <- meses_map[oni$SEAS]
-oni <- oni %>% rename(year = YR, ONI = ANOM) %>% select(year, month, ONI)
-
-oni_m <- modis_anomalias %>%
-  left_join(oni, by = c("year", "month")) %>%
-  arrange(fecha_mensual) %>%
-  filter(!is.na(ONI) & !is.na(SCA_anomalia))
-
-oni_m <- oni_m %>%
+# 1.2 Reanálisis climático ERA5-Land (conversión de K a °C y de m a mm)
+era5_mensual <- read.csv("datos/QIC_ERA5Land_mensual.csv") %>%
   mutate(
-    raw = case_when(
-      ONI >= 0.5 ~ "El Niño",
-      ONI <= -0.5 ~ "La Niña",
-      TRUE ~ "Neutro"
-    ),
-    run_id = cumsum(raw != lag(raw, default = first(raw)))
-  ) %>%
-  group_by(run_id) %>%
-  mutate(fase5 = ifelse(raw != "Neutro" & n() >= 5, raw, "Neutro")) %>%
-  ungroup()
-
-eventos <- oni_m %>%
-  mutate(run2 = cumsum(fase5 != lag(fase5, default = first(fase5)))) %>%
-  filter(fase5 != "Neutro") %>%
-  group_by(run2, fase5) %>%
-  summarise(inicio = min(fecha_mensual), fin = max(fecha_mensual), meses = n(), .groups = "drop")
-
-datos_completos <- oni_m %>%
-  select(-any_of(c("Fase_ENSO", "raw", "run_id"))) %>%
-  rename(Fase_ENSO = fase5)
-
-calcular_lag <- function(df, lag_meses) {
-  df_lag <- df %>%
-    arrange(fecha_mensual) %>%
-    mutate(ONI_lag = lag(ONI, n = lag_meses))
-  test <- cor.test(df_lag$ONI_lag, df_lag$SCA_anomalia, use = "complete.obs")
-  return(data.frame(Lag = lag_meses, Correlation = test$estimate, p_value = test$p.value))
-}
-
-resultados_lags <- bind_rows(lapply(0:12, function(l) calcular_lag(datos_completos, l)))
-
-df_plot <- datos_completos %>%
-  mutate(sca_suav = rollmean(SCA_anomalia, k = 12, fill = NA, align = "center"))
-
-runs <- df_plot %>%
-  mutate(grp = cumsum(Fase_ENSO != lag(Fase_ENSO, default = first(Fase_ENSO)))) %>%
-  group_by(grp, Fase_ENSO) %>%
-  summarise(xmin = min(fecha_mensual), xmax = max(fecha_mensual), .groups = "drop") %>%
-  filter(Fase_ENSO != "Neutro")
-
-bandas <- geom_rect(data = runs, aes(xmin = xmin, xmax = xmax, fill = Fase_ENSO),
-                    ymin = -Inf, ymax = Inf, alpha = 0.15, inherit.aes = FALSE)
-
-p1 <- ggplot(df_plot, aes(fecha_mensual, ONI)) + bandas + geom_line() +
-  geom_hline(yintercept = c(-0.5, 0.5), linetype = "dashed", colour = "grey40") +
-  scale_fill_manual(values = c("El Niño" = "red", "La Niña" = "blue")) +
-  labs(x = NULL, y = "ONI (°C)", fill = "Fase") + theme_minimal(base_size = 12)
-
-p2 <- ggplot(df_plot, aes(fecha_mensual, SCA_anomalia)) + bandas +
-  geom_line(colour = "grey60", linewidth = 0.3) +
-  geom_line(aes(y = sca_suav), colour = "navy", linewidth = 0.9) +
-  geom_hline(yintercept = 0) +
-  scale_fill_manual(values = c("El Niño" = "red", "La Niña" = "blue")) +
-  labs(x = "Año", y = "Anomalía de SCA (km²)") +
-  theme_minimal(base_size = 12) + theme(legend.position = "none")
-
-p_serie_mejorada <- p1 / p2 + plot_layout(heights = c(1, 1.3))
-print(p_serie_mejorada)
-ggsave("1_Serie_Temporal_ENSO_QIC.png", p_serie_mejorada, width = 9, height = 6)
-
-p2_lags <- ggplot(resultados_lags, aes(x = Lag, y = Correlation)) +
-  geom_bar(stat = "identity", fill = ifelse(resultados_lags$p_value < 0.05, "red", "grey")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(title = "Correlación Cruzada: ONI precede a SCA",
-       x = "Desfase (meses)", y = "Coeficiente de Pearson (r)")
-print(p2_lags)
-ggsave("2_Correlograma_Lags.png", p2_lags, width = 6, height = 4)
-
-composites <- datos_completos %>%
-  group_by(Fase_ENSO) %>%
-  summarise(
-    SCA_Anomalia_Media = mean(SCA_anomalia, na.rm = TRUE),
-    Error_Estandar = sd(SCA_anomalia, na.rm = TRUE) / sqrt(n())
-  )
-
-p3 <- ggplot(composites, aes(x = Fase_ENSO, y = SCA_Anomalia_Media, fill = Fase_ENSO)) +
-  geom_bar(stat = "identity", color = "black") +
-  geom_errorbar(aes(ymin = SCA_Anomalia_Media - Error_Estandar, 
-                    ymax = SCA_Anomalia_Media + Error_Estandar), 
-                width = 0.2) +
-  scale_fill_manual(values = c("El Niño" = "red", "La Niña" = "blue", "Neutro" = "gray")) +
-  theme_minimal() +
-  labs(title = "Impacto de las Fases del ENSO en la Cobertura Nival de Quelccaya",
-       x = "Fase del ENSO (según ONI)",
-       y = "Anomalía Media del SCA (km²)") +
-  theme(legend.position = "none")
-print(p3)
-ggsave("3_Composites_ENSO.png", p3, width = 6, height = 4)
-
-era5 <- read.csv("C:/Users/teros/OneDrive/Desktop/5TO CICLO/CLIMATO/RSTUDIO_QCYA/QIC_ERA5Land_mensual.csv")
-
-era5_clean <- era5 %>%
-  mutate(
-    fecha_mensual = ym(date), 
-    year = year(fecha_mensual),
-    month = month(fecha_mensual),
+    Year = as.integer(substr(date, 1, 4)),
+    Month = as.integer(substr(date, 6, 7)),
     Temp_C = temperature_2m - 273.15,
     Precip_mm = total_precipitation_sum * 1000
   ) %>%
-  select(year, month, Temp_C, Precip_mm, fecha_mensual)
+  filter(Year >= 2000 & Year <= 2024) %>%
+  select(Year, Month, Temp_C, Precip_mm)
 
-datos_finales <- datos_completos %>%
-  left_join(era5_clean, by = c("year", "month")) %>%
-  group_by(month) %>%
-  mutate(Temp_Anomalia = Temp_C - mean(Temp_C, na.rm = TRUE)) %>%
-  ungroup()
+# 1.3 Índice Oceánico de El Niño (ONI - NOAA)
+oni_url <- "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
+oni_raw <- read.table(oni_url, header = TRUE, stringsAsFactors = FALSE)
 
-p4 <- ggplot(datos_finales, aes(x = Temp_Anomalia, y = SCA_anomalia)) +
-  geom_point(alpha = 0.4, color = "darkred") +
-  geom_smooth(method = "lm", color = "black", se = TRUE) +
-  theme_minimal() +
-  labs(
-    title = "Relación entre la Anomalía de Temperatura y la Cobertura Nival",
-    subtitle = "Quelccaya 2000-2024",
-    x = "Anomalía de Temperatura (°C)",
-    y = "Anomalía de SCA (km²)"
-  )
-print(p4)
-ggsave("4_Temperatura_vs_Nieve_Total.png", p4, width = 6, height = 4)
+mapa_meses <- c(
+  DJF = 1, JFM = 2, FMA = 3, MAM = 4, AMJ = 5, MJJ = 6,
+  JJA = 7, JAS = 8, ASO = 9, SON = 10, OND = 11, NDJ = 12
+)
 
-datos_secos <- datos_finales %>% filter(month %in% c(5, 6, 7, 8, 9))
-datos_humedos <- datos_finales %>% filter(month %in% c(10, 11, 12, 1, 2, 3, 4))
-
-p5 <- ggplot(datos_secos, aes(x = Temp_Anomalia, y = SCA_anomalia)) +
-  geom_point(alpha = 0.5, color = "darkred", size = 2) +
-  geom_smooth(method = "lm", color = "black", fill = "gray80") +
-  theme_minimal() +
-  labs(
-    title = "Impacto Térmico en la Cobertura Nival (Estación Seca)",
-    subtitle = "Mayo - Septiembre (2000-2024)",
-    x = "Anomalía de Temperatura (°C)",
-    y = "Anomalía de SCA (km²)"
-  )
-print(p5)
-ggsave("5_Temperatura_vs_Nieve_Seco.png", p5, width = 6, height = 4)
-
-datos_robustos <- datos_finales %>%
-  group_by(month) %>%
-  mutate(Precip_Anomalia = Precip_mm - mean(Precip_mm, na.rm = TRUE)) %>%
-  ungroup() %>%
+oni_mensual <- oni_raw %>%
   mutate(
-    SCA_detrended = residuals(lm(SCA_anomalia ~ year, data = .)),
-    Temp_detrended = residuals(lm(Temp_Anomalia ~ year, data = .))
+    Year = as.integer(YR),
+    Month = unname(mapa_meses[SEAS]),
+    ONI = as.numeric(ANOM)
+  ) %>%
+  filter(!is.na(Month)) %>%
+  arrange(Year, Month)
+
+# Clasificación de eventos ENSO (criterio NOAA: >= 5 trimestres móviles >= |0.5| °C)
+clasificar_enso <- function(x) {
+  cond <- ifelse(x >= 0.5, "El Niño", ifelse(x <= -0.5, "La Niña", "Neutro"))
+  r <- rle(cond)
+  fase <- rep("Neutro", length(x))
+  evento_id <- rep(NA_integer_, length(x))
+  idx <- 1
+  ev_counter <- 0
+  for (i in seq_along(r$lengths)) {
+    len <- r$lengths[i]
+    val <- r$values[i]
+    if (val %in% c("El Niño", "La Niña") && len >= 5) {
+      ev_counter <- ev_counter + 1
+      fase[idx:(idx + len - 1)] <- val
+      evento_id[idx:(idx + len - 1)] <- ev_counter
+    }
+    idx <- idx + len
+  }
+  data.frame(Fase = fase, Evento_ID = evento_id)
+}
+
+enso_clasif <- clasificar_enso(oni_mensual$ONI)
+oni_mensual <- bind_cols(oni_mensual, enso_clasif) %>%
+  filter(Year >= 2000 & Year <= 2024) %>%
+  select(Year, Month, ONI, Fase, Evento_ID)
+
+# 1.4 Integración de base mensual, climatología, anomalías y detrending lineal
+df <- era5_mensual %>%
+  left_join(sca_mensual, by = c("Year", "Month")) %>%
+  left_join(oni_mensual, by = c("Year", "Month")) %>%
+  arrange(Year, Month) %>%
+  mutate(
+    Fecha = as.Date(sprintf("%04d-%02d-01", Year, Month)),
+    t_idx = row_number(),
+    Estacion = ifelse(Month %in% 5:9, "Seca", "Húmeda")
   )
 
-datos_secos_robustos <- datos_robustos %>%
-  filter(month %in% c(5, 6, 7, 8, 9)) %>%
-  arrange(year, month) %>% 
-  mutate(ONI_lag3 = lag(ONI, n = 3))
-
-modelo_multiple <- lm(SCA_detrended ~ Temp_detrended + Precip_Anomalia + ONI_lag3, data = datos_secos_robustos)
-
-datos_humedos_robustos <- datos_robustos %>%
-  filter(month %in% c(10, 11, 12, 1, 2, 3, 4)) %>%
-  arrange(year, month) %>%
-  mutate(ONI_lag3 = lag(ONI, n = 3))
-
-modelo_humedo <- lm(SCA_detrended ~ Temp_detrended + Precip_Anomalia + ONI_lag3, data = datos_humedos_robustos)
-
-modelo_oni_solo <- lm(SCA_detrended ~ ONI_lag3, data = datos_secos_robustos)
-modelo_mediacion <- lm(Temp_detrended ~ ONI_lag3, data = datos_secos_robustos)
-datos_finales$SCA_ratio <- datos_finales$SCA_mean / 46.4
-
-lag_m <- 3
-
-ev <- oni_m %>%
-  mutate(run2 = cumsum(fase5 != lag(fase5, default = first(fase5)))) %>%
-  filter(fase5 != "Neutro") %>%
-  group_by(run2, fase5) %>%
+climatologia <- df %>%
+  group_by(Month) %>%
   summarise(
-    inicio = min(fecha_mensual), 
-    fin = max(fecha_mensual), 
-    meses = n(),
-    year_inicio = year(min(fecha_mensual)),
-    year_fin = year(max(fecha_mensual)),
-    pico_oni = ifelse(first(fase5) == "El Niño", max(ONI), min(ONI)),
+    clim_SCA = mean(SCA, na.rm = TRUE),
+    clim_Temp = mean(Temp_C, na.rm = TRUE),
+    clim_Precip = mean(Precip_mm, na.rm = TRUE),
     .groups = "drop"
   )
 
-sca_m <- datos_completos %>%
-  select(fecha_mensual, SCA_anomalia) %>%
-  mutate(m = floor_date(fecha_mensual, "month")) %>%
-  rename(sca = SCA_anomalia)
-
-ev$sca_evento <- sapply(seq_len(nrow(ev)), function(k) {
-  a <- floor_date(ev$inicio[k] %m+% months(lag_m), "month")
-  b <- floor_date(ev$fin[k]    %m+% months(lag_m), "month")
-  mean(sca_m$sca[sca_m$m >= a & sca_m$m <= b], na.rm = TRUE)
-})
-
-set.seed(1)
-obs  <- diff(tapply(ev$sca_evento, ev$fase5, mean))
-perm <- replicate(10000, diff(tapply(ev$sca_evento, sample(ev$fase5), mean)))
-p_perm <- mean(abs(perm) >= abs(obs))
-
-set.seed(1)
-nin <- ev$sca_evento[ev$fase5 == "La Niña"]
-eln <- ev$sca_evento[ev$fase5 == "El Niño"]
-bs <- replicate(10000, mean(sample(nin, replace = TRUE)) - mean(sample(eln, replace = TRUE)))
-ic_boot <- quantile(bs, c(0.025, 0.975))
-
-ev_plot <- ev %>%
+df <- df %>%
+  left_join(climatologia, by = "Month") %>%
   mutate(
-    etiqueta = ifelse(fase5 == "El Niño" & pico_oni >= 1.5,
-                      paste0(year_inicio, "/", substr(year_fin, 3, 4)), NA),
-    fase_n = factor(fase5, 
-                    levels = c("El Niño", "La Niña"),
-                    labels = c(paste0("El Niño (n = ", sum(ev$fase5 == "El Niño"), ")"),
-                               paste0("La Niña (n = ", sum(ev$fase5 == "La Niña"), ")")))
+    anom_SCA = SCA - clim_SCA,
+    anom_Temp = Temp_C - clim_Temp,
+    anom_Precip = Precip_mm - clim_Precip,
+    anom_SCA_detrend = resid(lm(anom_SCA ~ t_idx, na.action = na.exclude)),
+    anom_Temp_detrend = resid(lm(anom_Temp ~ t_idx, na.action = na.exclude)),
+    ONI_lag3 = lag(ONI, 3)
   )
 
-p_eventos <- ggplot(ev_plot, aes(x = fase_n, y = sca_evento, fill = fase5)) +
-  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50", size = 0.6) +
-  geom_boxplot(alpha = 0.4, width = 0.3, outlier.shape = NA, color = "grey30") +
-  geom_jitter(width = 0.1, size = 2.5, alpha = 0.6, aes(color = fase5)) +
-  geom_text_repel(aes(label = etiqueta), 
-                  na.rm = TRUE, 
-                  size = 3, 
-                  nudge_x = 0.3, 
-                  direction = "y",
-                  segment.color = "grey60", 
-                  segment.size = 0.5,
-                  box.padding = 0.5,
-                  max.overlaps = 20,
-                  seed = 123) +
-  scale_fill_manual(values = c("El Niño" = "#E41A1C", "La Niña" = "#377EB8")) +
-  scale_color_manual(values = c("El Niño" = "#8B0000", "La Niña" = "#00008B")) +
-  labs(
-    title = "Anomalía Nival Media por Evento ENSO",
-    subtitle = paste("Permutación p =", round(p_perm, 3),
-                     "| IC 95% diferencia:", round(ic_boot[1], 2), "a", round(ic_boot[2], 2), "km²"),
-    x = NULL, 
-    y = "Anomalía media de SCA\npor evento (km²)"
-  ) +
-  theme_minimal(base_size = 12) + 
-  theme(
-    legend.position = "none",
-    plot.title = element_text(face = "bold", size = 14),
-    plot.subtitle = element_text(size = 11, color = "grey30"),
-    plot.margin = margin(t = 10, r = 20, b = 10, l = 20)
-  )
+# 2. TENDENCIAS Y ESTADÍSTICAS DESCRIPTIVAS (TABLAS 1 Y 2) ---------------------
 
-print(p_eventos)
-ggsave("8_Analisis_por_Evento.png", p_eventos, width = 8, height = 5, dpi = 300)
+# 2.1 Serie anual completa y serie de estación seca (mayo-septiembre)
+serie_anual <- df %>%
+  group_by(Year) %>%
+  summarise(SCA = mean(SCA, na.rm = TRUE), .groups = "drop")
 
-sca_anual <- datos_completos %>%
-  group_by(year) %>%
-  summarise(SCA_anual = mean(SCA_mean, na.rm = TRUE), .groups = 'drop')
+hist_real <- df %>%
+  filter(Month %in% 5:9) %>%
+  group_by(Year) %>%
+  summarise(SCA = mean(SCA, na.rm = TRUE), .groups = "drop")
 
-mk_test <- mk.test(sca_anual$SCA_anual)
-ts_slope <- sens.slope(sca_anual$SCA_anual)
+mk_anual <- mk.test(as.numeric(serie_anual$SCA))
+sen_anual <- sens.slope(as.numeric(serie_anual$SCA))
+
+mk_seca <- mk.test(as.numeric(hist_real$SCA))
+sen_seca <- sens.slope(as.numeric(hist_real$SCA))
 
 tabla1 <- data.frame(
-  "Métrica" = c("Pendiente de Theil-Sen", "p-valor (Mann-Kendall)", "Media histórica (2000-2024)"),
-  "Valor" = c(
-    paste(round(ts_slope$estimates, 3), "km²/año"),
-    round(mk_test$p.value, 4),
-    paste(round(mean(sca_anual$SCA_anual), 2), "km²")
+  Metrica = c(
+    "Pendiente de Theil-Sen (serie anual)",
+    "p-valor Mann-Kendall (serie anual)",
+    "Pendiente de Theil-Sen (estación seca, May-Sep)",
+    "p-valor Mann-Kendall (estación seca, May-Sep)",
+    "Media histórica anual (2000-2024)"
+  ),
+  Valor = c(
+    round(sen_anual$estimates, 3),
+    round(mk_anual$p.value, 4),
+    round(sen_seca$estimates, 3),
+    round(mk_seca$p.value, 4),
+    round(mean(serie_anual$SCA, na.rm = TRUE), 2)
   )
 )
+print(tabla1)
 
-ft_tabla1 <- flextable(tabla1) %>%
-  set_caption("Tabla 1. Tendencia y estadísticas descriptivas del SCA (MODIS) en el QIC (2000-2024).") %>%
-  autofit()
-
-print(ft_tabla1)
-
-media_temp <- mean(datos_finales$Temp_C, na.rm = TRUE)
-min_temp <- min(datos_finales$Temp_C, na.rm = TRUE)
-max_temp <- max(datos_finales$Temp_C, na.rm = TRUE)
-sd_temp <- sd(datos_finales$Temp_C, na.rm = TRUE)
-
-media_precip <- mean(datos_finales$Precip_mm, na.rm = TRUE)
-min_precip <- min(datos_finales$Precip_mm, na.rm = TRUE)
-max_precip <- max(datos_finales$Precip_mm, na.rm = TRUE)
-sd_precip <- sd(datos_finales$Precip_mm, na.rm = TRUE)
-
-resumen_clima <- data.frame(
+# 2.2 Estadísticas descriptivas ERA5-Land (Tabla 2)
+tabla2 <- data.frame(
   Variable = c("Temperatura (ERA5-Land, °C)", "Precipitación (ERA5-Land, mm)"),
-  Media = round(c(media_temp, media_precip), 2),
-  Min = round(c(min_temp, min_precip), 2),
-  Max = round(c(max_temp, max_precip), 2),
-  SD = round(c(sd_temp, sd_precip), 2)
+  Media = round(c(mean(df$Temp_C), mean(df$Precip_mm)), 2),
+  Min = round(c(min(df$Temp_C), min(df$Precip_mm)), 2),
+  Max = round(c(max(df$Temp_C), max(df$Precip_mm)), 2),
+  SD = round(c(sd(df$Temp_C), sd(df$Precip_mm)), 2)
 )
+print(tabla2)
 
-ft_tabla2 <- flextable(resumen_clima) %>%
-  set_caption("Tabla 2. Estadísticas descriptivas de las variables climáticas locales (ERA5-Land) para el QIC (2000-2024).") %>%
-  autofit()
+# 3. CORRELACIÓN CRUZADA Y COMPARACIÓN POR FASES DEL ENSO ----------------------
 
-print(ft_tabla2)
+# 3.1 Correlaciones cruzadas ONI -> anom_SCA_detrend (desfases 0 a 12 meses)
+lags_df <- lapply(0:12, function(k) {
+  test <- cor.test(lag(df$ONI, k), df$anom_SCA_detrend, use = "complete.obs")
+  data.frame(Lag = k, r = unname(test$estimate), p = test$p.value)
+}) %>% bind_rows() %>%
+  mutate(Signif = ifelse(p < 0.05, "p < 0.05", "No significativo"))
 
-tabla_lags <- resultados_lags %>%
+print(lags_df)
+
+# 3.2 Prueba de permutación a nivel de evento (rezago de 3 meses, 10 000 iter.)
+eventos_df <- df %>%
   mutate(
-    Correlation = round(Correlation, 3),
-    p_value = round(p_value, 4),
-    Significativo = ifelse(p_value < 0.05, "Sí (*)", "No")
+    Fase_lag3 = lag(Fase, 3),
+    Evento_lag3 = lag(Evento_ID, 3)
   ) %>%
-  rename(
-    "Desfase (meses)" = Lag,
-    "Correlación (r)" = Correlation,
-    "p-valor" = p_value,
-    "Significancia (p<0.05)" = Significativo
-  )
+  filter(Fase_lag3 %in% c("El Niño", "La Niña"), !is.na(Evento_lag3)) %>%
+  group_by(Evento_lag3, Fase_lag3) %>%
+  summarise(anom_media = mean(anom_SCA_detrend, na.rm = TRUE), .groups = "drop")
 
-ft_tabla3 <- flextable(tabla_lags) %>%
-  set_caption("Tabla 3. Correlaciones cruzadas y desfases temporales entre el ONI y las anomalías de SCA (2000-2024).") %>%
-  autofit()
+obs_diff <- mean(eventos_df$anom_media[eventos_df$Fase_lag3 == "El Niño"]) -
+  mean(eventos_df$anom_media[eventos_df$Fase_lag3 == "La Niña"])
 
-print(ft_tabla3)
+set.seed(123)
+perm_diffs <- replicate(10000, {
+  shuffled <- sample(eventos_df$Fase_lag3)
+  mean(eventos_df$anom_media[shuffled == "El Niño"]) -
+    mean(eventos_df$anom_media[shuffled == "La Niña"])
+})
+p_perm <- mean(abs(perm_diffs) >= abs(obs_diff))
+cat("Prueba de permutación entre eventos ENSO (p-valor):", round(p_perm, 4), "\n")
 
-save_as_image(ft_tabla1, path = "Tabla1_Tendencia.png")
-save_as_image(ft_tabla2, path = "Tabla2_Clima.png")
-save_as_image(ft_tabla3, path = "Tabla3_Lags.png")
+# 4. REGRESIÓN LINEAL MÚLTIPLE ESTACIONAL (TABLA 3) ----------------------------
 
-hist_real <- datos_secos %>%
-  group_by(Year = year) %>%
-  summarise(SCA = mean(SCA_mean, na.rm = TRUE), .groups = "drop") %>%
-  filter(Year >= 2000 & Year <= 2024)
+mod_seca <- lm(anom_SCA_detrend ~ anom_Temp_detrend + anom_Precip + ONI_lag3,
+               data = filter(df, Estacion == "Seca"))
+mod_humeda <- lm(anom_SCA_detrend ~ anom_Temp_detrend + anom_Precip + ONI_lag3,
+                 data = filter(df, Estacion == "Húmeda"))
 
-ultimo_valor <- hist_real$SCA[hist_real$Year == 2024]
+summary(mod_seca)
+summary(mod_humeda)
 
-coef_temp <- -0.55
-se_temp   <- 0.168
-coef_inf  <- coef_temp - 1.96 * se_temp
-coef_sup  <- coef_temp + 1.96 * se_temp
+# 5. PROYECCIONES DE SENSIBILIDAD TÉRMICA HACIA 2100 (FIGURA 6) ----------------
 
-años_fut <- 2024:2100
+sca_2024 <- hist_real$SCA[hist_real$Year == 2024]
+sens_beta <- coef(mod_seca)["anom_Temp_detrend"]
+sens_ci <- confint(mod_seca)["anom_Temp_detrend", ]
+sens_se <- (sens_ci[2] - sens_ci[1]) / (2 * 1.96)
+
+anios_proj <- 2024:2100
+frac_tiempo <- (anios_proj - 2024) / (2100 - 2024)
+
 escenarios <- data.frame(
-  RCP = c("RCP2.6 (Bajo)", "RCP4.5 (Medio)", "RCP8.5 (Alto)"),
-  dT  = c(1.6, 2.4, 4.0)
+  Escenario = c("RCP2.6 (Bajo)", "RCP4.5 (Medio)", "RCP8.5 (Alto)"),
+  dT_2100 = c(1.6, 2.4, 4.0)
 )
 
-df_fut <- lapply(seq_len(nrow(escenarios)), function(i) {
-  perdida_c <- coef_temp * escenarios$dT[i]
-  perdida_i <- coef_inf  * escenarios$dT[i]
-  perdida_s <- coef_sup  * escenarios$dT[i]
-  
-  data.frame(
-    Year      = años_fut,
-    SCA_media = seq(ultimo_valor, ultimo_valor + perdida_c, length.out = length(años_fut)),
-    SCA_inf   = seq(ultimo_valor, ultimo_valor + perdida_i, length.out = length(años_fut)),
-    SCA_sup   = seq(ultimo_valor, ultimo_valor + perdida_s, length.out = length(años_fut)),
-    RCP       = escenarios$RCP[i]
+proy_df <- escenarios %>%
+  crossing(Year = anios_proj) %>%
+  mutate(
+    frac = (Year - 2024) / (2100 - 2024),
+    dT = dT_2100 * frac,
+    SCA_central = sca_2024 + sens_beta * dT,
+    SCA_inf = sca_2024 + (sens_beta - 1.96 * sens_se) * dT,
+    SCA_sup = sca_2024 + (sens_beta + 1.96 * sens_se) * dT
   )
-}) %>% bind_rows()
 
-p_ipcc_style <- ggplot() +
-  geom_ribbon(data = df_fut, aes(x = Year, ymin = SCA_inf, ymax = SCA_sup, fill = RCP), alpha = 0.22) +
-  geom_line(data = df_fut, aes(x = Year, y = SCA_media, color = RCP), linewidth = 1.1) +
-  geom_line(data = hist_real, aes(x = Year, y = SCA, color = "Observado (anual)"), linewidth = 0.9) +
-  geom_point(data = hist_real, aes(x = Year, y = SCA, color = "Observado (anual)"), size = 1.8) +
-  geom_vline(xintercept = 2024, linetype = "dashed", color = "grey50", linewidth = 0.5) +
-  scale_color_manual(
-    name = NULL,
-    breaks = c("Observado (anual)", "RCP2.6 (Bajo)", "RCP4.5 (Medio)", "RCP8.5 (Alto)"),
-    values = c(
-      "Observado (anual)" = "black",
-      "RCP2.6 (Bajo)"     = "#2ca02c",
-      "RCP4.5 (Medio)"    = "#ff7f0e",
-      "RCP8.5 (Alto)"     = "#d62728"
-    )
+# 6. GENERACIÓN DE FIGURAS DEL ARTÍCULO (FIGURAS 1 A 6) ------------------------
+
+dir.create("figuras", showWarnings = FALSE)
+
+# Figura 1: Serie temporal ONI y anomalía de SCA
+p1_top <- ggplot(df, aes(x = Fecha, y = ONI)) +
+  geom_hline(yintercept = c(-0.5, 0.5), linetype = "dashed", color = "grey40") +
+  geom_line(color = "black", linewidth = 0.5) +
+  labs(y = "ONI (°C)", x = NULL) +
+  theme_minimal()
+
+p1_bot <- ggplot(df, aes(x = Fecha, y = anom_SCA)) +
+  geom_hline(yintercept = 0, color = "black") +
+  geom_line(color = "grey60", linewidth = 0.4) +
+  geom_smooth(method = "loess", span = 0.1, se = FALSE, color = "#001f5c", linewidth = 0.9) +
+  labs(y = "Anomalía de SCA (km²)", x = "Año") +
+  theme_minimal()
+
+fig1 <- p1_top / p1_bot
+ggsave("figuras/Figura_1_Serie_ONI_SCA.png", fig1, width = 8, height = 4.5, dpi = 300)
+
+# Figura 2: Correlograma cruzado ONI -> SCA
+fig2 <- ggplot(lags_df, aes(x = Lag, y = r, fill = Signif)) +
+  geom_col(width = 0.7) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_fill_manual(values = c("p < 0.05" = "red", "No significativo" = "grey70")) +
+  labs(
+    title = "Correlación Cruzada: ONI precede a SCA",
+    x = "Desfase (meses)",
+    y = "Coeficiente de Pearson (r)",
+    fill = NULL
   ) +
-  scale_fill_manual(
-    values = c(
-      "RCP2.6 (Bajo)"  = "#2ca02c",
-      "RCP4.5 (Medio)" = "#ff7f0e",
-      "RCP8.5 (Alto)"  = "#d62728"
-    ),
-    guide = "none"
+  theme_minimal() +
+  theme(legend.position = "bottom")
+ggsave("figuras/Figura_2_Correlacion_Cruzada.png", fig2, width = 7, height = 3.8, dpi = 300)
+
+# Figura 3: Anomalía media mensual del SCA según fase del ENSO
+resumen_fases <- df %>%
+  group_by(Fase) %>%
+  summarise(
+    media = mean(anom_SCA_detrend, na.rm = TRUE),
+    se = sd(anom_SCA_detrend, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  mutate(Fase = factor(Fase, levels = c("El Niño", "La Niña", "Neutro")))
+
+fig3 <- ggplot(resumen_fases, aes(x = Fase, y = media, fill = Fase)) +
+  geom_col(width = 0.6, color = "black") +
+  geom_errorbar(aes(ymin = media - 1.96 * se, ymax = media + 1.96 * se), width = 0.2) +
+  scale_fill_manual(values = c("El Niño" = "red", "La Niña" = "blue", "Neutro" = "grey70")) +
+  labs(
+    title = "Impacto de las Fases del ENSO en la Cobertura Nival de Quelccaya",
+    x = "Fase del ENSO (según ONI)",
+    y = "Anomalía Media del SCA (km²)"
   ) +
-  scale_x_continuous(breaks = seq(2000, 2100, by = 20)) +
-  scale_y_continuous(breaks = seq(38, 46, by = 2)) +
-  coord_cartesian(xlim = c(2000, 2100), ylim = c(37.5, 46.5)) +
+  theme_minimal() +
+  theme(legend.position = "none")
+ggsave("figuras/Figura_3_Fases_ENSO.png", fig3, width = 7, height = 3.8, dpi = 300)
+
+# Figura 4: Sensibilidad térmica en estación seca
+df_seca <- filter(df, Estacion == "Seca")
+fig4 <- ggplot(df_seca, aes(x = anom_Temp_detrend, y = anom_SCA_detrend)) +
+  geom_point(fill = "firebrick", color = "black", shape = 21, alpha = 0.7) +
+  geom_smooth(method = "lm", color = "black", fill = "grey80") +
+  labs(
+    title = "Impacto Térmico en la Cobertura Nival (Estación Seca)",
+    subtitle = "Mayo - Septiembre (2000-2024) | r = -0.44, p < 0.001",
+    x = "Anomalía de Temperatura (°C)",
+    y = "Anomalía de SCA (km²)"
+  ) +
+  theme_minimal()
+ggsave("figuras/Figura_4_Temperatura_Seca.png", fig4, width = 7, height = 3.8, dpi = 300)
+
+# Figura 5: Relación precipitación vs. SCA en estación seca
+fig5 <- ggplot(df_seca, aes(x = anom_Precip, y = anom_SCA_detrend)) +
+  geom_point(fill = "steelblue", color = "black", shape = 21, alpha = 0.7) +
+  geom_smooth(method = "lm", color = "black", fill = "grey80") +
+  labs(
+    title = "Relación entre Precipitación y Cobertura Nival (Estación Seca)",
+    subtitle = "Mayo - Septiembre (2000-2024) | p = 0.348 (No significativo)",
+    x = "Anomalía de Precipitación (mm)",
+    y = "Anomalía de SCA (km²)"
+  ) +
+  theme_minimal()
+ggsave("figuras/Figura_5_Precipitacion_Seca.png", fig5, width = 7, height = 3.8, dpi = 300)
+
+# Figura 6: Trayectorias ilustrativas bajo escenarios RCP (2024-2100)
+fig6 <- ggplot() +
+  geom_line(data = hist_real, aes(x = Year, y = SCA), color = "black", linewidth = 0.8) +
+  geom_point(data = hist_real, aes(x = Year, y = SCA), color = "black", size = 1.8) +
+  geom_vline(xintercept = 2024, linetype = "dashed", color = "grey50") +
+  geom_ribbon(data = proy_df, aes(x = Year, ymin = SCA_inf, ymax = SCA_sup, fill = Escenario), alpha = 0.2) +
+  geom_line(data = proy_df, aes(x = Year, y = SCA_central, color = Escenario), linewidth = 1) +
+  scale_color_manual(values = c("RCP2.6 (Bajo)" = "#2ca02c", "RCP4.5 (Medio)" = "#ff7f0e", "RCP8.5 (Alto)" = "#d62728")) +
+  scale_fill_manual(values = c("RCP2.6 (Bajo)" = "#2ca02c", "RCP4.5 (Medio)" = "#ff7f0e", "RCP8.5 (Alto)" = "#d62728")) +
   labs(
     title = "Trayectorias de SCA del Quelccaya bajo Escenarios de Calentamiento",
     x = "Año",
-    y = "Cobertura Nival Media (km²)"
+    y = "Cobertura Nival Media (km²)",
+    color = NULL,
+    fill = NULL
   ) +
-  theme_minimal(base_size = 12) +
-  theme(
-    plot.title       = element_text(face = "bold", size = 13, margin = margin(b = 10)),
-    axis.title       = element_text(face = "bold"),
-    panel.grid.minor = element_blank(),
-    legend.position  = "bottom",
-    legend.text      = element_text(size = 10),
-    plot.margin      = margin(t = 10, r = 15, b = 10, l = 10)
-  ) +
-  guides(
-    color = guide_legend(
-      override.aes = list(shape = c(16, NA, NA, NA))
-    )
-  )
-
-print(p_ipcc_style)
-ggsave("9_Trayectorias_Final.png", p_ipcc_style, width = 9, height = 5.5, dpi = 300, bg = "white")
-print("9_Trayectorias_Final.png")
+  theme_minimal() +
+  theme(legend.position = "bottom")
+ggsave("figuras/Figura_6_Proyecciones_RCP.png", fig6, width = 8, height = 4.5, dpi = 300)
