@@ -49,3 +49,16 @@ install.packages(c(
   "car", "lmtest", "sandwich", "patchwork", "zoo",
   "effsize", "ggrepel", "trend", "flextable", "webshot2"
 ))
+
+Repositorio con los códigos en **Google Earth Engine (GEE)** para la extracción de datos satelitales y climáticos, y en **R (RStudio)** para el análisis estadístico y visualización.
+## Flujo de trabajo y reproducibilidad
+
+### Paso 1: Extracción de datos satelitales y climáticos (Google Earth Engine)
+Ejecutar el script `01_extraccion_datos_GEE.js` en el Code Editor de Google Earth Engine para obtener las series del periodo 2000–2024:
+* **Cobertura nival (`MODIS/061/MOD10A2`):** Conteo de píxeles válidos (`n_total`) y píxeles con presencia de nieve (`n_snow`, código `200`) dentro del perímetro del casquete glaciar Quelccaya (resolución de 500 m, compuestos de 8 días). *Nota: antes de ejecutar, verificar la ruta (`PATH`) hacia el polígono o Asset público del área de estudio.*
+* **Clima local (`ECMWF/ERA5_LAND/MONTHLY_AGGR`):** Extracción mensual de temperatura del aire a 2 m (`temperature_2m`, en K) y precipitación total acumulada (`total_precipitation_sum`, en m) en el punto representativo del glaciar (`13.93° S, 70.83° O`).
+
+Al ejecutar las dos tareas en la pestaña **Tasks** de GEE se exportan los archivos `QIC_MOD10A2_8dias_v1.csv` y `QIC_ERA5Land_mensual.csv`.
+
+### Paso 2: Procesamiento estadístico y visualización (RStudio)
+Ejecutar el script de análisis en R utilizando los archivos CSV exportados en el paso anterior (incluidos en la carpeta `datos/`) junto con la serie mensual del Índice Oceánico de El Niño (ONI) de la NOAA para reproducir el cálculo de anomalías, pruebas estadísticas, tablas y figuras del manuscrito.
