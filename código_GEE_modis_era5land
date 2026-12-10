@@ -1,0 +1,60 @@
+// Especificar aquí la ruta (PATH) de tu Asset público o polígono del perímetro glaciar
+var aoi = ee.FeatureCollection('projects/ciglas-miguel/assets/QIC_SCA_1985').geometry();
+var pt = ee.Geometry.Point([-70.83, -13.93]);
+
+// 1. MODIS (MOD10A2)
+function stats(img) {
+  var snowExtent = img.select('Maximum_Snow_Extent');
+  var snowMask = snowExtent.eq(200);
+
+  var out = ee.Image.cat([
+    snowExtent.neq(0).and(snowExtent.neq(11)).rename('n_total'),
+    snowMask.rename('n_snow')
+  ]);
+
+  var r = out.reduceRegion({
+    reducer: ee.Reducer.sum(),
+    geometry: aoi,
+    scale: 500,
+    maxPixels: 1e9,
+    bestEffort: true
+  });
+
+  return ee.Feature(null, r)
+    .set('date_start', img.date().format('YYYY-MM-dd'))
+    .set('date_end', img.date().advance(8, 'day').format('YYYY-MM-dd'));
+}
+
+var modis = ee.ImageCollection('MODIS/061/MOD10A2')
+  .filterDate('2000-02-24', '2025-01-01')
+  .filterBounds(aoi)
+  .map(stats);
+
+Export.table.toDrive({
+  collection: modis,
+  description: 'QIC_MOD10A2_8dias_v1',
+  fileFormat: 'CSV',
+  selectors: ['date_start', 'date_end', 'n_total', 'n_snow']
+});
+
+// 2. ERA5-Land
+var era = ee.ImageCollection('ECMWF/ERA5_LAND/MONTHLY_AGGR')
+  .filterDate('2000-01-01', '2025-01-01')
+  .select(['temperature_2m', 'total_precipitation_sum']);
+
+var fc = era.map(function(img) {
+  var r = img.reduceRegion({
+    reducer: ee.Reducer.mean(),
+    geometry: pt,
+    scale: 11132
+  });
+  return ee.Feature(null, r)
+    .set('date', img.date().format('YYYY-MM'));
+});
+
+Export.table.toDrive({
+  collection: fc,
+  description: 'QIC_ERA5Land_mensual',
+  fileFormat: 'CSV',
+  selectors: ['date', 'temperature_2m', 'total_precipitation_sum']
+});
